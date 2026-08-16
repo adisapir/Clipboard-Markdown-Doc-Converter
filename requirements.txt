@@ -1,0 +1,15 @@
+# Core Markdown parser and Clipboard handler
+markdown>=3.4
+pyperclip>=1.8.2
+
+# For Formatted text to Markdown support
+html2text>=2024.2.26
+
+# Platform-specific dependencies:
+# macOS support
+pyobjc-framework-Cocoa>=9.0; sys_platform == 'darwin'
+
+# Windows support
+pywin32>=305; sys_platform == 'win32'
+
+# To install run: pip install -r requirements.txt
