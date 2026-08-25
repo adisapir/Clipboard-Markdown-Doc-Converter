@@ -1,9 +1,57 @@
 #!/usr/bin/env python3
 import platform
+import re
 import subprocess
 import sys
 import pyperclip
 import html2text
+
+# Matches fenced/indented/inline code so we don't touch their contents below.
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_INDENTED_CODE_RE = re.compile(r"(?:^(?:[ ]{4}|\t)[^\n]*\n?)+", re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+# A bare '<...>' that looks like an HTML tag/comment (e.g. a literal "<style>"
+# that appeared as plain visible text on a copied page, not a real element).
+_TAG_LIKE_RE = re.compile(r"<[!/a-zA-Z][^<>\n]{0,200}>")
+
+# Genuine CommonMark autolinks -- leave these alone so they stay clickable.
+_AUTOLINK_RE = re.compile(r"^<(?:[a-zA-Z][a-zA-Z0-9+.-]*://\S+|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)>$")
+
+
+def escape_stray_html_like_text(markdown_text: str) -> str:
+    """Wraps stray '<...>' sequences in backticks so a later Markdown render
+    doesn't reinterpret them as real HTML.
+
+    html2text unescapes HTML entities (e.g. "&lt;style&gt;") back into plain
+    literal text ("<style>") without protecting it. If that text is ever fed
+    back into a Markdown renderer, an unmatched tag like a bare "<style>" can
+    open a real element and swallow all following content until a closing
+    tag turns up. Wrapping it in backticks keeps it visible, literal text.
+
+    Skips anything already inside a fenced/indented code block or inline
+    code span, and leaves genuine autolinks (<https://...>, <user@host>)
+    untouched.
+    """
+    placeholders: list = []
+
+    def stash(match: "re.Match[str]") -> str:
+        placeholders.append(match.group(0))
+        return f"\x00{len(placeholders) - 1}\x00"
+
+    # Mask existing code so its contents are never touched below.
+    masked = _FENCED_CODE_RE.sub(stash, markdown_text)
+    masked = _INDENTED_CODE_RE.sub(stash, masked)
+    masked = _INLINE_CODE_RE.sub(stash, masked)
+
+    def wrap_tag_like(match: "re.Match[str]") -> str:
+        token = match.group(0)
+        return token if _AUTOLINK_RE.match(token) else f"`{token}`"
+
+    masked = _TAG_LIKE_RE.sub(wrap_tag_like, masked)
+
+    # Restore the stashed code verbatim.
+    return re.sub(r"\x00(\d+)\x00", lambda m: placeholders[int(m.group(1))], masked)
 
 
 def get_html_from_clipboard() -> str:
@@ -74,9 +122,14 @@ def main():
     h.ignore_links = False
     h.ignore_images = False
     h.body_width = 0  # Prevents unnecessary line wrapping
+    h.pad_tables = True  # Emit clean, aligned GFM pipe tables instead of minimal ones
 
     # 3. Convert HTML to Markdown
     markdown_output = h.handle(html_text).strip()
+
+    # 3b. Defensively escape stray HTML-tag-like text so it can't be
+    # reinterpreted as real markup by a later Markdown render.
+    markdown_output = escape_stray_html_like_text(markdown_output)
 
     # 4. Write resulting plain text Markdown back to clipboard
     pyperclip.copy(markdown_output)
